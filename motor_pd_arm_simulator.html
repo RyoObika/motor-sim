@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>モータ PD 位置制御シミュレータ</title>
+<meta name="claude:search" content="モータの PD 位置制御を試すシミュレータ。Kp・Kv・入力の周波数をスライダーで変えると、腕を上から見た回転のアニメーションと、指令値と実際の角度のグラフが変わる。ステップ入力と正弦波入力を切り替えられ、減衰係数・最大値・応答の速さも表示する。制御工学の学習用の、シンプルな白地のツール。">
+<style>
+/* VOICE: 学習用の落ち着いた道具。元のシミュレータの見た目をそのまま保つ
+   IDEA: 実験ノートの横に置く小さな計測器
+   PICTURE: 腕の回転図と角度のグラフ
+   COLOUR and TYPE: 白地と黒字、応答は青 #378ADD 一色。システムのゴシック体
+   LAYOUT: 操作 → 図とグラフ → 数値。560px 以下では図の下にグラフを全幅で置く */
+:root{color-scheme:light dark;--bg:#ffffff;--ink:#1a1a1a;--sub:#666666;--line:rgba(0,0,0,.2);--tile:rgba(0,0,0,.05);--blue:#378ADD}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#191919;--ink:#efefef;--sub:#9c9c9c;--line:rgba(255,255,255,.2);--tile:rgba(255,255,255,.07)}}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark;--bg:#191919;--ink:#efefef;--sub:#9c9c9c;--line:rgba(255,255,255,.2);--tile:rgba(255,255,255,.07)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif;overflow-x:clip}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:20px;line-height:1.3;margin:4px 0 12px;font-weight:600;text-wrap:balance}
+.row{display:flex;align-items:center;gap:10px;margin:6px 0;font-size:14px}
+.row label{min-width:40px;color:var(--sub)}
+.row input[type=range]{flex:1;min-height:32px;accent-color:var(--blue)}
+.val{min-width:64px;font-weight:500;text-align:right;white-space:nowrap}
+select,button{font:inherit;font-size:16px;color:var(--ink);background:var(--tile);border:1px solid var(--line);border-radius:8px;padding:6px 10px;min-height:40px}
+button{margin-left:auto;white-space:nowrap;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+button svg{width:14px;height:14px;fill:currentColor}
+select:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.viz{display:grid;grid-template-columns:200px minmax(0,1fr);gap:12px;margin-top:10px;align-items:center}
+#arm{width:200px;height:200px;display:block}
+#plot{width:100%;height:220px;display:block}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+.stat{background:var(--tile);border-radius:8px;padding:8px 12px;font-size:13px;color:var(--sub)}
+.stat b{display:block;font-size:18px;font-weight:500;color:var(--ink)}
+.note{font-size:12px;color:var(--sub);margin-top:8px}
+.nojs{border:2px solid #d33;border-radius:8px;padding:10px 12px;margin:8px 0;font-size:14px}
+@media (max-width:560px){.viz{grid-template-columns:minmax(0,1fr);justify-items:center}.stat{padding:8px 10px}.stat b{font-size:16px}}
+</style>
+</head>
+<body>
+<main>
+<h1>モータの PD 位置制御シミュレータ</h1>
+<noscript><div class="nojs"><b>JavaScript が動いていないため、グラフと腕の図が表示されません。</b><br>Chrome や Safari などのブラウザで開いてください。</div></noscript>
+<div class="row"><label for="inp">入力</label>
+<select id="inp"><option value="0">ステップ（0 → 1 rad）</option><option value="1">正弦波（sin ωt）</option></select>
+<button id="play" type="button"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1L9 5L2 9Z"/></svg>再生</button></div>
+<div class="row"><label for="kp">Kp</label><input type="range" id="kp" min="0" max="4" step="1" value="2"><span class="val" id="kpv">2500</span></div>
+<div class="row"><label for="kv">Kv</label><input type="range" id="kv" min="0" max="300" step="1" value="99"><span class="val" id="kvv">99</span></div>
+<div class="row" id="wrow"><label for="w">ω</label><input type="range" id="w" min="5" max="100" step="5" value="50"><span class="val" id="wv">50 rad/s</span></div>
+<div class="viz">
+<canvas id="arm" width="200" height="200" aria-label="腕を上から見た図"></canvas>
+<canvas id="plot" width="460" height="220" aria-label="指令値と腕の角度のグラフ"></canvas>
+</div>
+<div class="stats">
+<div class="stat">減衰係数 ζ<b id="z">1.00</b></div>
+<div class="stat" id="s2l">最大値<b id="mx">1.00</b></div>
+<div class="stat" id="s3l">95% に届く時間<b id="t95">0.095 s</b></div>
+</div>
+<div class="note">点線＝指令値、青＝実際の腕の角度。左（スマホでは上）の丸は腕を上から見た図（角度は見やすいよう 1 rad を 90° に拡大）。</div>
+</main>
+<script>
+{
+const KPS=[625,1250,2500,5000,10000];
+const $=id=>document.getElementById(id);
+const col=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim()||'#888';
+let data=[],frame=0,raf=null;
+function sim(){
+ const Kp=KPS[+$('kp').value],Kv=+$('kv').value,w=+$('w').value,inp=+$('inp').value;
+ const Jm=4e-6,D=4e-6,Kt=0.156,Gr=100,dt=1e-3,A=Gr*Gr*Jm,B=Gr*Gr*D;
+ let th=0,dth=0;data=[];
+ for(let k=0;k<=1000;k++){const t=k*dt;
+  const c=inp?Math.sin(w*t):1,dc=inp?w*Math.cos(w*t):0;
+  const ddref=Kp*(c-th)+Kv*(dc-dth);const Ia=A*ddref/(Gr*Kt);
+  const dd=(Gr*Kt*Ia-B*dth)/A;dth+=dd*dt;th+=dth*dt;data.push([t,c,th]);}
+ $('kpv').textContent=Kp;$('kvv').textContent=Kv;$('wv').textContent=w+' rad/s';
+ $('wrow').style.opacity=inp?1:0.4;
+ $('z').textContent=((Kv+1)/(2*Math.sqrt(Kp))).toFixed(2);
+ if(inp){const tail=data.filter(r=>r[0]>=0.5);const m=Math.max(...tail.map(r=>r[2]));
+  $('s2l').firstChild.textContent='応答の波の高さ';$('mx').textContent=m.toFixed(2)+'（指令 1.00）';
+  $('s3l').firstChild.textContent='高さの比';$('t95').textContent=m.toFixed(2)+' 倍';}
+ else{const m=Math.max(...data.map(r=>r[2]));const f=data.find(r=>r[2]>=0.95);
+  $('s2l').firstChild.textContent='最大値';$('mx').textContent=m.toFixed(3);
+  $('s3l').firstChild.textContent='95% に届く時間';$('t95').textContent=f?f[0].toFixed(3)+' s':'1 s 以上';}
+ frame=data.length-1;draw();
+}
+function fit(c,h){const d=window.devicePixelRatio||1,w=c.clientWidth||c.width;const pw=Math.round(w*d),ph=Math.round(h*d);
+ if(c.width!==pw||c.height!==ph){c.width=pw;c.height=ph;}const g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);return [g,w,h];}
+function draw(){
+ if(!data.length)return;
+ const ink=col('--ink'),sub=col('--sub'),line0=col('--line'),blue=col('--blue');
+ const [g,W,H]=fit($('plot'),220),L=36,R=8,T=8,Bm=24;
+ g.clearRect(0,0,W,H);const ymin=-3,ymax=3;
+ const X=t=>L+(W-L-R)*t,Y=v=>T+(H-T-Bm)*(ymax-v)/(ymax-ymin);
+ g.strokeStyle=line0;g.lineWidth=0.5;g.fillStyle=sub;g.font='11px sans-serif';
+ for(let v=-3;v<=3;v++){g.beginPath();g.moveTo(L,Y(v));g.lineTo(W-R,Y(v));g.stroke();g.fillText(v,L-18,Y(v)+4);}
+ for(let t=0;t<=1.001;t+=0.2){g.fillText(t.toFixed(1),X(t)-8,H-6);}
+ const line=(i,c,dash,n)=>{g.strokeStyle=c;g.lineWidth=dash?1:2;g.setLineDash(dash?[4,4]:[]);g.beginPath();
+  for(let k=0;k<=n;k++){const r=data[k];k?g.lineTo(X(r[0]),Y(r[i])):g.moveTo(X(r[0]),Y(r[i]));}g.stroke();g.setLineDash([]);};
+ line(1,ink,true,data.length-1);line(2,blue,false,frame);
+ const r=data[frame];g.fillStyle=blue;g.beginPath();g.arc(X(r[0]),Y(r[2]),4,0,7);g.fill();
+ const [h]=fit($('arm'),200);h.clearRect(0,0,200,200);const cx=100,cy=100,len=80;
+ h.strokeStyle=line0;h.lineWidth=1;h.beginPath();h.arc(cx,cy,len,0,7);h.stroke();
+ const ang=v=>-Math.PI/2+v*Math.PI/2;
+ h.setLineDash([5,4]);h.strokeStyle=ink;h.lineWidth=1.5;h.beginPath();h.moveTo(cx,cy);
+ h.lineTo(cx+len*Math.cos(ang(r[1])),cy+len*Math.sin(ang(r[1])));h.stroke();h.setLineDash([]);
+ h.strokeStyle=blue;h.lineWidth=7;h.lineCap='round';h.beginPath();h.moveTo(cx,cy);
+ h.lineTo(cx+len*Math.cos(ang(r[2])),cy+len*Math.sin(ang(r[2])));h.stroke();
+ h.fillStyle=sub;h.beginPath();h.arc(cx,cy,8,0,7);h.fill();
+ h.font='12px sans-serif';h.fillText('t = '+r[0].toFixed(2)+' s',6,194);
+}
+function play(){cancelAnimationFrame(raf);frame=0;let last=null;
+ const step=ts=>{if(last===null)last=ts;const el=(ts-last)/1000;frame=Math.min(data.length-1,Math.floor(el*1000/4));
+  draw();if(frame<data.length-1)raf=requestAnimationFrame(step);};raf=requestAnimationFrame(step);}
+['inp','kp','kv','w'].forEach(id=>$(id).addEventListener('input',()=>{cancelAnimationFrame(raf);sim();}));
+$('inp').addEventListener('change',()=>{cancelAnimationFrame(raf);sim();});
+$('play').addEventListener('click',play);
+const resizeObs=new ResizeObserver(()=>draw());resizeObs.observe($('plot'));
+const themeObs=new MutationObserver(()=>draw());themeObs.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+const mq=window.matchMedia('(prefers-color-scheme: dark)');if(mq.addEventListener)mq.addEventListener('change',draw);
+sim();
+}
+</script>
+</body>
+</html>
